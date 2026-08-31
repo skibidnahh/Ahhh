@@ -35,7 +35,13 @@ data class SenderUiState(
     val appendEnter: Boolean = true,
     val showDeviceDialog: Boolean = false,
     val infoMessage: String? = null,
-    val lastSentKeyCode: String = "0x28 (Enter)"
+    val lastSentKeyCode: String = "0x28 (Enter)",
+    val selectedTabIndex: Int = 0, // 0: Bàn phím số & Auto, 1: Bàn phím đầy đủ QWERTY & Ký tự, 2: Kết nối & Thiết bị
+    val textToSend: String = "",
+    val isShiftActive: Boolean = false,
+    val isCtrlActive: Boolean = false,
+    val isAltActive: Boolean = false,
+    val isGuiActive: Boolean = false
 )
 
 class SenderViewModel(application: Application) : AndroidViewModel(application) {
@@ -87,6 +93,30 @@ class SenderViewModel(application: Application) : AndroidViewModel(application) 
             }
         }
         updateLocalDeviceName()
+    }
+
+    fun setSelectedTab(index: Int) {
+        _uiState.update { it.copy(selectedTabIndex = index) }
+    }
+
+    fun setTextToSend(text: String) {
+        _uiState.update { it.copy(textToSend = text) }
+    }
+
+    fun toggleShift() {
+        _uiState.update { it.copy(isShiftActive = !it.isShiftActive) }
+    }
+
+    fun toggleCtrl() {
+        _uiState.update { it.copy(isCtrlActive = !it.isCtrlActive) }
+    }
+
+    fun toggleAlt() {
+        _uiState.update { it.copy(isAltActive = !it.isAltActive) }
+    }
+
+    fun toggleGui() {
+        _uiState.update { it.copy(isGuiActive = !it.isGuiActive) }
     }
 
     fun updateLocalDeviceName() {
@@ -216,17 +246,28 @@ class SenderViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     /**
-     * Send a single keycode (e.g. Enter 0x28, Backspace 0x2A, Escape 0x29)
+     * Send a single keycode (e.g. Enter 0x28, Backspace 0x2A, Escape 0x29) with optional modifiers
      */
-    fun sendSingleKeyCode(keyCode: Byte, label: String) {
+    fun sendSingleKeyCode(keyCode: Byte, label: String, overrideModifier: Byte? = null) {
         val isConnected = _uiState.value.connectionStatus is ConnectionStatus.Connected
-        val hexStr = "0x%02X (%s)".format(Locale.US, keyCode, label)
-        val reportHex = HidKeyCodes.formatReportHex(HidKeyCodes.createPressReport(keyCode))
+
+        var modifier: Byte = 0x00
+        if (overrideModifier != null) {
+            modifier = overrideModifier
+        } else {
+            if (_uiState.value.isCtrlActive) modifier = (modifier.toInt() or HidKeyCodes.MOD_LCTRL.toInt()).toByte()
+            if (_uiState.value.isShiftActive) modifier = (modifier.toInt() or HidKeyCodes.MOD_LSHIFT.toInt()).toByte()
+            if (_uiState.value.isAltActive) modifier = (modifier.toInt() or HidKeyCodes.MOD_LALT.toInt()).toByte()
+            if (_uiState.value.isGuiActive) modifier = (modifier.toInt() or HidKeyCodes.MOD_LGUI.toInt()).toByte()
+        }
+
+        val hexStr = HidKeyCodes.getKeyCodeName(keyCode, modifier)
+        val reportHex = HidKeyCodes.formatReportHex(HidKeyCodes.createPressReport(keyCode, modifier))
 
         viewModelScope.launch {
             var sendOk = false
             if (isConnected) {
-                sendOk = bluetoothService.sendHidKeyPressAndRelease(keyCode)
+                sendOk = bluetoothService.sendHidKeyPressAndRelease(keyCode, modifier)
             } else {
                 sendOk = true
             }
@@ -238,7 +279,7 @@ class SenderViewModel(application: Application) : AndroidViewModel(application) 
                 reportHex = reportHex,
                 isSuccess = sendOk,
                 note = if (isConnected) {
-                    if (sendOk) "Mã phím đơn HID: $label" else "Lỗi gửi keycode"
+                    if (sendOk) "Mã phím HID: $label" else "Lỗi gửi keycode"
                 } else {
                     "Mô phỏng phím: $label"
                 }
@@ -251,6 +292,69 @@ class SenderViewModel(application: Application) : AndroidViewModel(application) 
                     totalPacketsSent = totalSent,
                     logs = updatedLogs,
                     lastSentKeyCode = hexStr
+                )
+            }
+        }
+    }
+
+    /**
+     * Send a character key press (handles automatic shift for uppercase and symbols like !, @, #, $, etc.)
+     */
+    fun sendCharKey(char: Char) {
+        val mapping = HidKeyCodes.mapCharToHid(char)
+        if (mapping.keyCode == HidKeyCodes.KEY_NONE) return
+
+        var modifier = mapping.modifier
+        if (_uiState.value.isShiftActive && modifier == HidKeyCodes.MOD_NONE) {
+            modifier = HidKeyCodes.MOD_LSHIFT
+        }
+        if (_uiState.value.isCtrlActive) modifier = (modifier.toInt() or HidKeyCodes.MOD_LCTRL.toInt()).toByte()
+        if (_uiState.value.isAltActive) modifier = (modifier.toInt() or HidKeyCodes.MOD_LALT.toInt()).toByte()
+        if (_uiState.value.isGuiActive) modifier = (modifier.toInt() or HidKeyCodes.MOD_LGUI.toInt()).toByte()
+
+        sendSingleKeyCode(mapping.keyCode, char.toString(), modifier)
+    }
+
+    /**
+     * Send any typed string from text input field via HID keycodes
+     */
+    fun sendCustomString(text: String, withEnter: Boolean = false) {
+        if (text.isEmpty()) return
+        val isConnected = _uiState.value.connectionStatus is ConnectionStatus.Connected
+
+        viewModelScope.launch {
+            var sendOk = false
+            if (isConnected) {
+                sendOk = bluetoothService.sendStringAsKeycodes(text, withEnter)
+            } else {
+                sendOk = true
+            }
+
+            val keyCodesSummary = text.take(10).map { "0x%02X".format(Locale.US, HidKeyCodes.getKeyCodeForChar(it)) }.joinToString(" ") +
+                    if (text.length > 10) "..." else "" + if (withEnter) " + 0x28" else ""
+            val sampleReport = HidKeyCodes.formatReportHex(HidKeyCodes.createPressReport(HidKeyCodes.getKeyCodeForChar(text.first())))
+
+            val newLog = TransmitLog(
+                timestamp = System.currentTimeMillis(),
+                data = "\"$text\"" + if (withEnter) " + [Enter]" else "",
+                keyCodesHex = keyCodesSummary,
+                reportHex = sampleReport,
+                isSuccess = sendOk,
+                note = if (isConnected) {
+                    if (sendOk) "Đã gửi chuỗi HID (${text.length} ký tự)" else "Lỗi gửi chuỗi"
+                } else {
+                    "Mô phỏng chuỗi (${text.length} ký tự)"
+                }
+            )
+
+            val totalSent = _uiState.value.totalPacketsSent + text.length + if (withEnter) 1 else 0
+            _uiState.update { state ->
+                val updatedLogs = (listOf(newLog) + state.logs).take(100)
+                state.copy(
+                    totalPacketsSent = totalSent,
+                    logs = updatedLogs,
+                    lastSentKeyCode = "String: \"${text.take(8)}\"",
+                    textToSend = ""
                 )
             }
         }

@@ -25,9 +25,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bluetooth
 import androidx.compose.material.icons.filled.BluetoothConnected
+import androidx.compose.material.icons.filled.Dialpad
 import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.Security
-import androidx.compose.material.icons.filled.Sensors
+import androidx.compose.material.icons.filled.SettingsBluetooth
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -39,6 +40,10 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Tab
+import androidx.compose.material3.TabRow
+import androidx.compose.material3.TabRowDefaults
+import androidx.compose.material3.TabRowDefaults.tabIndicatorOffset
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -51,6 +56,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -61,8 +67,8 @@ import com.example.data.bluetooth.ConnectionStatus
 import com.example.ui.components.BluetoothStatusCard
 import com.example.ui.components.CounterDisplay
 import com.example.ui.components.DeviceSelectionDialog
+import com.example.ui.components.FullKeyboardTab
 import com.example.ui.components.TransmissionLogCard
-import com.example.ui.theme.GeoBluetoothPrimary
 import com.example.ui.theme.GeoPrimary
 import com.example.ui.theme.GeoTextMuted
 import com.example.ui.theme.GeoTextPrimary
@@ -133,11 +139,13 @@ fun MainSenderScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(MaterialTheme.colorScheme.background)
-                    .padding(horizontal = 20.dp, vertical = 16.dp)
+                    .background(MaterialTheme.colorScheme.surface)
             ) {
+                // Header Row
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -154,7 +162,7 @@ fun MainSenderScreen(
                             )
                             Text(
                                 text = "BLE Keyboard",
-                                style = MaterialTheme.typography.headlineSmall.copy(
+                                style = MaterialTheme.typography.titleLarge.copy(
                                     fontWeight = FontWeight.Bold,
                                     letterSpacing = (-0.5).sp
                                 ),
@@ -162,11 +170,11 @@ fun MainSenderScreen(
                             )
                         }
                         Text(
-                            text = "BLE HID 0x1812 • 8-BYTE KEYCODES (0x1E - 0x28)",
+                            text = "BLE HID 0x1812 • 8-BYTE KEYCODES",
                             style = MaterialTheme.typography.labelSmall.copy(
                                 fontWeight = FontWeight.Bold,
-                                letterSpacing = 1.4.sp,
-                                fontSize = 10.sp
+                                letterSpacing = 1.2.sp,
+                                fontSize = 9.5.sp
                             ),
                             color = GeoTextMuted
                         )
@@ -200,9 +208,9 @@ fun MainSenderScreen(
                             )
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
                             ) {
                                 Box(
                                     modifier = Modifier
@@ -246,9 +254,9 @@ fun MainSenderScreen(
 
                         // Bluetooth Picker Button
                         Surface(
-                            shape = RoundedCornerShape(16.dp),
+                            shape = RoundedCornerShape(14.dp),
                             color = MaterialTheme.colorScheme.surfaceVariant,
-                            modifier = Modifier.size(44.dp)
+                            modifier = Modifier.size(38.dp)
                         ) {
                             IconButton(
                                 onClick = {
@@ -257,7 +265,8 @@ fun MainSenderScreen(
                                     } else {
                                         viewModel.openDeviceDialog()
                                     }
-                                }
+                                },
+                                modifier = Modifier.testTag("open_bluetooth_dialog_button")
                             ) {
                                 Icon(
                                     imageVector = if (uiState.connectionStatus is ConnectionStatus.Connected) {
@@ -271,11 +280,63 @@ fun MainSenderScreen(
                                     } else {
                                         GeoTextSecondary
                                     },
-                                    modifier = Modifier.size(22.dp)
+                                    modifier = Modifier.size(20.dp)
                                 )
                             }
                         }
                     }
+                }
+
+                // 3 Main Tabs: Bàn phím số & Auto, Bàn phím đầy đủ QWERTY, Quản lý kết nối
+                TabRow(
+                    selectedTabIndex = uiState.selectedTabIndex,
+                    containerColor = MaterialTheme.colorScheme.surface,
+                    contentColor = GeoPrimary,
+                    indicator = { tabPositions ->
+                        if (uiState.selectedTabIndex < tabPositions.size) {
+                            TabRowDefaults.SecondaryIndicator(
+                                modifier = Modifier.tabIndicatorOffset(tabPositions[uiState.selectedTabIndex]),
+                                color = GeoPrimary
+                            )
+                        }
+                    }
+                ) {
+                    Tab(
+                        selected = uiState.selectedTabIndex == 0,
+                        onClick = { viewModel.setSelectedTab(0) },
+                        modifier = Modifier.testTag("tab_numeric_keypad"),
+                        text = {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Default.Dialpad, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Bàn Phím Số", fontWeight = if (uiState.selectedTabIndex == 0) FontWeight.Bold else FontWeight.Normal)
+                            }
+                        }
+                    )
+                    Tab(
+                        selected = uiState.selectedTabIndex == 1,
+                        onClick = { viewModel.setSelectedTab(1) },
+                        modifier = Modifier.testTag("tab_full_keyboard"),
+                        text = {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Default.Keyboard, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Phím Đầy Đủ & Ký Tự", fontWeight = if (uiState.selectedTabIndex == 1) FontWeight.Bold else FontWeight.Normal)
+                            }
+                        }
+                    )
+                    Tab(
+                        selected = uiState.selectedTabIndex == 2,
+                        onClick = { viewModel.setSelectedTab(2) },
+                        modifier = Modifier.testTag("tab_bluetooth_settings"),
+                        text = {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Default.SettingsBluetooth, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Kết Nối", fontWeight = if (uiState.selectedTabIndex == 2) FontWeight.Bold else FontWeight.Normal)
+                            }
+                        }
+                    )
                 }
             }
         },
@@ -288,25 +349,25 @@ fun MainSenderScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 24.dp, vertical = 14.dp),
+                        .padding(horizontal = 20.dp, vertical = 10.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column {
                         Text(
-                            text = "GIAO THỨC CHUẨN HID",
+                            text = "GIAO THỨC CHUẨN BLE HID 0x1812",
                             style = MaterialTheme.typography.labelSmall.copy(
                                 letterSpacing = 1.2.sp,
                                 fontWeight = FontWeight.Bold,
-                                fontSize = 10.sp
+                                fontSize = 9.sp
                             ),
                             color = GeoTextMuted
                         )
                         Text(
-                            text = "Report 8-byte • Keycode 0x1E-0x27 (0-9) • 0x28 (Enter)",
+                            text = "Report 8-byte • Keycode 0x1E-0x27, 0x04-0x1D, 0x28 (Enter)",
                             style = MaterialTheme.typography.labelMedium.copy(
                                 fontFamily = FontFamily.Monospace,
-                                fontSize = 11.5.sp
+                                fontSize = 11.sp
                             ),
                             fontWeight = FontWeight.SemiBold,
                             color = GeoTextPrimary
@@ -320,15 +381,9 @@ fun MainSenderScreen(
                         Box(
                             modifier = Modifier
                                 .height(6.dp)
-                                .width(22.dp)
+                                .width(20.dp)
                                 .clip(RoundedCornerShape(100.dp))
                                 .background(GeoPrimary)
-                        )
-                        Box(
-                            modifier = Modifier
-                                .size(6.dp)
-                                .clip(CircleShape)
-                                .background(MaterialTheme.colorScheme.outline)
                         )
                         Box(
                             modifier = Modifier
@@ -345,8 +400,8 @@ fun MainSenderScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding),
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
+            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             item {
@@ -355,18 +410,18 @@ fun MainSenderScreen(
                         .fillMaxWidth()
                         .widthIn(max = 640.dp)
                 ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         // Permission warning if not granted
                         if (!hasAllPermissions) {
                             Card(
-                                shape = RoundedCornerShape(20.dp),
+                                shape = RoundedCornerShape(16.dp),
                                 colors = CardDefaults.cardColors(
                                     containerColor = MaterialTheme.colorScheme.errorContainer
                                 ),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(16.dp),
+                                    modifier = Modifier.padding(14.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Icon(
@@ -399,56 +454,91 @@ fun MainSenderScreen(
                             }
                         }
 
-                        // 1. Bluetooth Connection Status Card (BLE HID 0x1812)
-                        BluetoothStatusCard(
-                            status = uiState.connectionStatus,
-                            localDeviceName = uiState.localDeviceName,
-                            onStartBroadcasting = {
-                                if (!hasAllPermissions) {
-                                    permissionLauncher.launch(requiredPermissions)
-                                } else {
-                                    viewModel.startBleHidKeyboard()
-                                }
-                            },
-                            onStopBroadcasting = {
-                                viewModel.stopBleHidKeyboard()
-                            },
-                            onOpenDevicePicker = {
-                                if (!hasAllPermissions) {
-                                    permissionLauncher.launch(requiredPermissions)
-                                } else {
-                                    viewModel.openDeviceDialog()
-                                }
-                            },
-                            onDisconnect = { viewModel.disconnect() }
-                        )
+                        when (uiState.selectedTabIndex) {
+                            // TAB 0: BÀN PHÍM SỐ & TỰ ĐỘNG (0000 - 9999)
+                            0 -> {
+                                CounterDisplay(
+                                    currentNumber = uiState.currentNumber,
+                                    isSending = uiState.isSending,
+                                    isCompleted = uiState.isCompleted,
+                                    onToggleSending = { viewModel.setSending(it) },
+                                    onReset = { viewModel.resetCounter() },
+                                    onInputDigit = { digit -> viewModel.inputDigit(digit) },
+                                    onBackspace = { viewModel.backspaceDigit() },
+                                    onClearKeypad = { viewModel.clearKeypad() },
+                                    onSendNow = { viewModel.sendCurrent4DigitsNow() },
+                                    onSendSingleKey = { key, label -> viewModel.sendSingleKeyCode(key, label) },
+                                    onAdjust = { delta -> viewModel.adjustNumber(delta) }
+                                )
 
-                        // 2. Main 4-Digit Display & Full Numeric Keypad
-                        CounterDisplay(
-                            currentNumber = uiState.currentNumber,
-                            isSending = uiState.isSending,
-                            isCompleted = uiState.isCompleted,
-                            onToggleSending = { viewModel.setSending(it) },
-                            onReset = { viewModel.resetCounter() },
-                            onInputDigit = { digit -> viewModel.inputDigit(digit) },
-                            onBackspace = { viewModel.backspaceDigit() },
-                            onClearKeypad = { viewModel.clearKeypad() },
-                            onSendNow = { viewModel.sendCurrent4DigitsNow() },
-                            onSendSingleKey = { key, label -> viewModel.sendSingleKeyCode(key, label) },
-                            onAdjust = { delta -> viewModel.adjustNumber(delta) }
-                        )
+                                TransmissionLogCard(
+                                    logs = uiState.logs,
+                                    totalPacketsSent = uiState.totalPacketsSent,
+                                    packetsPerSecond = uiState.packetsPerSecond,
+                                    elapsedMillis = uiState.elapsedMillis,
+                                    lastSentKeyCode = uiState.lastSentKeyCode,
+                                    appendEnter = uiState.appendEnter,
+                                    onToggleAppendEnter = { viewModel.toggleAppendEnter(it) },
+                                    onClearLogs = { viewModel.clearLogs() }
+                                )
+                            }
 
-                        // 3. Transmission Stats & Keycode Realtime Terminal Log
-                        TransmissionLogCard(
-                            logs = uiState.logs,
-                            totalPacketsSent = uiState.totalPacketsSent,
-                            packetsPerSecond = uiState.packetsPerSecond,
-                            elapsedMillis = uiState.elapsedMillis,
-                            lastSentKeyCode = uiState.lastSentKeyCode,
-                            appendEnter = uiState.appendEnter,
-                            onToggleAppendEnter = { viewModel.toggleAppendEnter(it) },
-                            onClearLogs = { viewModel.clearLogs() }
-                        )
+                            // TAB 1: BÀN PHÍM ĐẦY ĐỦ QWERTY, SỐ, KÝ TỰ & CHỨC NĂNG
+                            1 -> {
+                                FullKeyboardTab(
+                                    uiState = uiState,
+                                    viewModel = viewModel
+                                )
+
+                                TransmissionLogCard(
+                                    logs = uiState.logs,
+                                    totalPacketsSent = uiState.totalPacketsSent,
+                                    packetsPerSecond = uiState.packetsPerSecond,
+                                    elapsedMillis = uiState.elapsedMillis,
+                                    lastSentKeyCode = uiState.lastSentKeyCode,
+                                    appendEnter = uiState.appendEnter,
+                                    onToggleAppendEnter = { viewModel.toggleAppendEnter(it) },
+                                    onClearLogs = { viewModel.clearLogs() }
+                                )
+                            }
+
+                            // TAB 2: QUẢN LÝ KẾT NỐI BLUETOOTH & THIẾT BỊ
+                            2 -> {
+                                BluetoothStatusCard(
+                                    status = uiState.connectionStatus,
+                                    localDeviceName = uiState.localDeviceName,
+                                    onStartBroadcasting = {
+                                        if (!hasAllPermissions) {
+                                            permissionLauncher.launch(requiredPermissions)
+                                        } else {
+                                            viewModel.startBleHidKeyboard()
+                                        }
+                                    },
+                                    onStopBroadcasting = {
+                                        viewModel.stopBleHidKeyboard()
+                                    },
+                                    onOpenDevicePicker = {
+                                        if (!hasAllPermissions) {
+                                            permissionLauncher.launch(requiredPermissions)
+                                        } else {
+                                            viewModel.openDeviceDialog()
+                                        }
+                                    },
+                                    onDisconnect = { viewModel.disconnect() }
+                                )
+
+                                TransmissionLogCard(
+                                    logs = uiState.logs,
+                                    totalPacketsSent = uiState.totalPacketsSent,
+                                    packetsPerSecond = uiState.packetsPerSecond,
+                                    elapsedMillis = uiState.elapsedMillis,
+                                    lastSentKeyCode = uiState.lastSentKeyCode,
+                                    appendEnter = uiState.appendEnter,
+                                    onToggleAppendEnter = { viewModel.toggleAppendEnter(it) },
+                                    onClearLogs = { viewModel.clearLogs() }
+                                )
+                            }
+                        }
                     }
                 }
             }

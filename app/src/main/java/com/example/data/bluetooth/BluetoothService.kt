@@ -9,6 +9,9 @@ import android.bluetooth.BluetoothGattDescriptor
 import android.bluetooth.BluetoothGattServer
 import android.bluetooth.BluetoothGattServerCallback
 import android.bluetooth.BluetoothGattService
+import android.bluetooth.BluetoothHidDevice
+import android.bluetooth.BluetoothHidDeviceAppQosSettings
+import android.bluetooth.BluetoothHidDeviceAppSdpSettings
 import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothProfile
 import android.bluetooth.BluetoothServerSocket
@@ -43,12 +46,18 @@ import kotlinx.coroutines.withContext
 import java.io.IOException
 import java.io.OutputStream
 import java.util.UUID
+import java.util.concurrent.Executors
 
 class BluetoothService(private val context: Context) {
 
     companion object {
         private const val TAG = "BluetoothService"
         const val DEVICE_NAME_DEFAULT = "BLE Keyboard"
+
+        // Standard GAP & GATT Services
+        val UUID_GAP_SERVICE: UUID = UUID.fromString("00001800-0000-1000-8000-00805F9B34FB")
+        val UUID_DEVICE_NAME: UUID = UUID.fromString("00002A00-0000-1000-8000-00805F9B34FB")
+        val UUID_APPEARANCE: UUID = UUID.fromString("00002A01-0000-1000-8000-00805F9B34FB")
 
         // BLE HID Standard UUIDs
         val UUID_HID_SERVICE: UUID = UUID.fromString("00001812-0000-1000-8000-00805F9B34FB")
@@ -61,9 +70,13 @@ class BluetoothService(private val context: Context) {
         val UUID_HID_CONTROL_POINT: UUID = UUID.fromString("00002A4C-0000-1000-8000-00805F9B34FB")
         val UUID_PROTOCOL_MODE: UUID = UUID.fromString("00002A4E-0000-1000-8000-00805F9B34FB")
 
+        val UUID_BOOT_KEYBOARD_INPUT_REPORT: UUID = UUID.fromString("00002A22-0000-1000-8000-00805F9B34FB")
+        val UUID_BOOT_KEYBOARD_OUTPUT_REPORT: UUID = UUID.fromString("00002A32-0000-1000-8000-00805F9B34FB")
+
         val UUID_BATTERY_LEVEL: UUID = UUID.fromString("00002A19-0000-1000-8000-00805F9B34FB")
         val UUID_PNP_ID: UUID = UUID.fromString("00002A50-0000-1000-8000-00805F9B34FB")
         val UUID_MANUFACTURER_NAME: UUID = UUID.fromString("00002A29-0000-1000-8000-00805F9B34FB")
+        val UUID_MODEL_NUMBER: UUID = UUID.fromString("00002A24-0000-1000-8000-00805F9B34FB")
 
         val UUID_CCCD: UUID = UUID.fromString("00002902-0000-1000-8000-00805F9B34FB")
         val UUID_REPORT_REFERENCE: UUID = UUID.fromString("00002908-0000-1000-8000-00805F9B34FB")
@@ -71,7 +84,7 @@ class BluetoothService(private val context: Context) {
         // Standard SerialPort (SPP) UUID fallback
         val SPP_UUID: UUID = UUID.fromString("00001101-0000-1000-8000-00805F9B34FB")
 
-        // Standard USB HID Keyboard Report Descriptor
+        // Standard USB HID Keyboard Report Descriptor (8-byte reports)
         val KEYBOARD_REPORT_DESCRIPTOR = byteArrayOf(
             0x05.toByte(), 0x01.toByte(), // Usage Page (Generic Desktop)
             0x09.toByte(), 0x06.toByte(), // Usage (Keyboard)
@@ -129,10 +142,16 @@ class BluetoothService(private val context: Context) {
     private val _messages = MutableSharedFlow<String>(replay = 0)
     val messages: SharedFlow<String> = _messages.asSharedFlow()
 
+    // Android Native BluetoothHidDevice (API 28+)
+    private var bluetoothHidDevice: BluetoothHidDevice? = null
+    private var isHidAppRegistered = false
+    private val connectedHidHostDevices = mutableListOf<BluetoothDevice>()
+
     // BLE GATT Server & Advertiser
     private var gattServer: BluetoothGattServer? = null
     private var bleAdvertiser: BluetoothLeAdvertiser? = null
     private var inputReportCharacteristic: BluetoothGattCharacteristic? = null
+    private var bootKeyboardInputReportCharacteristic: BluetoothGattCharacteristic? = null
     private val connectedBleDevices = mutableListOf<BluetoothDevice>()
 
     // RFCOMM / Classic Sockets fallback
@@ -143,6 +162,7 @@ class BluetoothService(private val context: Context) {
     private var connectedDevice: BluetoothDeviceInfo? = null
 
     private val serviceScope = CoroutineScope(Dispatchers.IO)
+    private val hidExecutor = Executors.newSingleThreadExecutor()
 
     val isBluetoothSupported: Boolean
         get() = bluetoothAdapter != null
@@ -182,7 +202,6 @@ class BluetoothService(private val context: Context) {
                 } else {
                     currentList.add(info)
                 }
-                // Sort by RSSI strength (strongest first)
                 currentList.sortByDescending { it.rssi }
                 _discoveredDevices.value = currentList
             }
@@ -211,9 +230,9 @@ class BluetoothService(private val context: Context) {
 
                     device?.let { dev ->
                         val name = try {
-                            dev.name ?: "Unknown Device"
+                            dev.name ?: "Thiết bị Bluetooth"
                         } catch (e: SecurityException) {
-                            "Unknown Device"
+                            "Thiết bị Bluetooth"
                         }
                         val address = dev.address ?: return
                         val info = BluetoothDeviceInfo(
@@ -243,6 +262,91 @@ class BluetoothService(private val context: Context) {
         }
     }
 
+    // Native BluetoothHidDevice profile service listener
+    private val hidProfileListener = object : BluetoothProfile.ServiceListener {
+        @SuppressLint("MissingPermission")
+        override fun onServiceConnected(profile: Int, proxy: BluetoothProfile?) {
+            if (profile == BluetoothProfile.HID_DEVICE && proxy is BluetoothHidDevice) {
+                bluetoothHidDevice = proxy
+                Log.d(TAG, "BluetoothHidDevice profile connected")
+                registerHidApp()
+            }
+        }
+
+        override fun onServiceDisconnected(profile: Int) {
+            if (profile == BluetoothProfile.HID_DEVICE) {
+                bluetoothHidDevice = null
+                isHidAppRegistered = false
+                Log.d(TAG, "BluetoothHidDevice profile disconnected")
+            }
+        }
+    }
+
+    // Native BluetoothHidDevice Callback
+    private val hidCallback = object : BluetoothHidDevice.Callback() {
+        override fun onAppStatusChanged(pluggedDevice: BluetoothDevice?, registered: Boolean) {
+            super.onAppStatusChanged(pluggedDevice, registered)
+            isHidAppRegistered = registered
+            Log.d(TAG, "HID App registration status: $registered")
+            if (registered && pluggedDevice != null) {
+                synchronized(connectedHidHostDevices) {
+                    if (!connectedHidHostDevices.contains(pluggedDevice)) {
+                        connectedHidHostDevices.add(pluggedDevice)
+                    }
+                }
+            }
+        }
+
+        @SuppressLint("MissingPermission")
+        override fun onConnectionStateChanged(device: BluetoothDevice?, state: Int) {
+            super.onConnectionStateChanged(device, state)
+            val devName = try { device?.name ?: device?.address ?: "Host" } catch (e: Exception) { "Host" }
+            val address = device?.address ?: ""
+
+            if (state == BluetoothProfile.STATE_CONNECTED && device != null) {
+                synchronized(connectedHidHostDevices) {
+                    if (!connectedHidHostDevices.contains(device)) {
+                        connectedHidHostDevices.add(device)
+                    }
+                }
+                _isAdvertising.value = false
+                _connectionStatus.value = ConnectionStatus.Connected(
+                    deviceName = devName,
+                    address = address,
+                    isBleHid = true,
+                    isHostServer = true
+                )
+                serviceScope.launch {
+                    _messages.emit("Thiết bị '$devName' đã kết nối Bàn phím HID Bluetooth thành công!")
+                }
+            } else if (state == BluetoothProfile.STATE_DISCONNECTED && device != null) {
+                synchronized(connectedHidHostDevices) {
+                    connectedHidHostDevices.remove(device)
+                }
+                if (connectedHidHostDevices.isEmpty() && connectedBleDevices.isEmpty() && currentSocket?.isConnected != true) {
+                    _connectionStatus.value = ConnectionStatus.Disconnected
+                    serviceScope.launch {
+                        _messages.emit("Thiết bị '$devName' đã ngắt kết nối HID.")
+                    }
+                }
+            }
+        }
+
+        override fun onGetReport(device: BluetoothDevice?, type: Byte, id: Byte, bufferSize: Int) {
+            super.onGetReport(device, type, id, bufferSize)
+            device?.let { dev ->
+                bluetoothHidDevice?.replyReport(dev, type, id, HidKeyCodes.createReleaseReport())
+            }
+        }
+
+        override fun onSetReport(device: BluetoothDevice?, type: Byte, id: Byte, data: ByteArray?) {
+            super.onSetReport(device, type, id, data)
+            device?.let { dev ->
+                bluetoothHidDevice?.reportError(dev, BluetoothHidDevice.ERROR_RSP_SUCCESS)
+            }
+        }
+    }
+
     init {
         loadPairedDevices()
         try {
@@ -254,11 +358,47 @@ class BluetoothService(private val context: Context) {
         } catch (e: Exception) {
             Log.e(TAG, "Failed to register discovery receiver: ${e.message}")
         }
+
+        // Initialize Android Native BluetoothHidDevice profile
+        initNativeHidDeviceProfile()
     }
 
-    /**
-     * Rename local device to 'BLE Keyboard' to make it easy to identify
-     */
+    private fun initNativeHidDeviceProfile() {
+        try {
+            bluetoothAdapter?.getProfileProxy(context, hidProfileListener, BluetoothProfile.HID_DEVICE)
+        } catch (e: Exception) {
+            Log.w(TAG, "Cannot get BluetoothProfile.HID_DEVICE proxy: ${e.message}")
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun registerHidApp() {
+        val hidDev = bluetoothHidDevice ?: return
+        if (isHidAppRegistered) return
+
+        try {
+            val sdp = BluetoothHidDeviceAppSdpSettings(
+                DEVICE_NAME_DEFAULT,
+                "Android BLE HID Keyboard",
+                "Google AI Studio",
+                BluetoothHidDevice.SUBCLASS1_COMBO,
+                KEYBOARD_REPORT_DESCRIPTOR
+            )
+            val qos = BluetoothHidDeviceAppQosSettings(
+                BluetoothHidDeviceAppQosSettings.SERVICE_BEST_EFFORT,
+                800,
+                9,
+                0,
+                11250,
+                BluetoothHidDeviceAppQosSettings.MAX
+            )
+            hidDev.registerApp(sdp, null, qos, hidExecutor, hidCallback)
+            Log.d(TAG, "Registered HID App successfully via native BluetoothHidDevice")
+        } catch (e: Exception) {
+            Log.e(TAG, "Error registering HID App: ${e.message}")
+        }
+    }
+
     @SuppressLint("MissingPermission")
     fun setDeviceName(name: String = DEVICE_NAME_DEFAULT): Boolean {
         return try {
@@ -320,7 +460,6 @@ class BluetoothService(private val context: Context) {
                 Log.d(TAG, "Started BLE Scan with LOW_LATENCY")
             }
 
-            // Also start classic discovery as auxiliary
             bluetoothAdapter?.startDiscovery()
         } catch (e: SecurityException) {
             Log.e(TAG, "SecurityException on startBleScan: ${e.message}")
@@ -365,13 +504,16 @@ class BluetoothService(private val context: Context) {
             serviceUuid = "0x1812 (HID Keyboard)"
         )
 
-        // 1. Setup GATT Server with HID (0x1812), Device Info (0x180A), Battery (0x180F)
+        // 1. Setup Native HID Device Profile
+        registerHidApp()
+
+        // 2. Setup GATT Server with GAP (0x1800), HID (0x1812), Device Info (0x180A), Battery (0x180F)
         setupGattServer()
 
-        // 2. Start BLE Advertising
+        // 3. Start BLE Advertising with 16-bit HID Service and Keyboard Appearance (0x03C1)
         startAdvertising()
 
-        // 3. Also run RFCOMM server fallback for maximum compatibility
+        // 4. Start RFCOMM server fallback for microcontrollers/SPP
         startRfcommServer()
     }
 
@@ -412,7 +554,7 @@ class BluetoothService(private val context: Context) {
                     synchronized(connectedBleDevices) {
                         connectedBleDevices.remove(device)
                     }
-                    if (connectedBleDevices.isEmpty() && currentSocket?.isConnected != true) {
+                    if (connectedBleDevices.isEmpty() && connectedHidHostDevices.isEmpty() && currentSocket?.isConnected != true) {
                         _connectionStatus.value = ConnectionStatus.Disconnected
                         serviceScope.launch {
                             _messages.emit("Thiết bị '$devName' đã ngắt kết nối BLE HID.")
@@ -431,12 +573,16 @@ class BluetoothService(private val context: Context) {
                 if (characteristic == null) return
 
                 val value = when (characteristic.uuid) {
+                    UUID_DEVICE_NAME -> DEVICE_NAME_DEFAULT.toByteArray()
+                    UUID_APPEARANCE -> byteArrayOf(0xC1.toByte(), 0x03.toByte()) // 0x03C1 = 961 = Keyboard Appearance
                     UUID_REPORT_MAP -> KEYBOARD_REPORT_DESCRIPTOR
-                    UUID_HID_INFORMATION -> byteArrayOf(0x11, 0x01, 0x00, 0x02) // HID v1.11, normally connectable
+                    UUID_HID_INFORMATION -> byteArrayOf(0x11, 0x01, 0x00, 0x02) // HID v1.11, country 0, normally connectable
                     UUID_PROTOCOL_MODE -> byteArrayOf(0x01) // Report Protocol Mode
                     UUID_BATTERY_LEVEL -> byteArrayOf(100) // 100% battery
                     UUID_PNP_ID -> byteArrayOf(0x02, 0x00, 0xE5.toByte(), 0x00, 0x00, 0x01, 0x00)
                     UUID_MANUFACTURER_NAME -> "Google AI Studio".toByteArray()
+                    UUID_MODEL_NUMBER -> "BLE-KB-101".toByteArray()
+                    UUID_REPORT, UUID_BOOT_KEYBOARD_INPUT_REPORT -> HidKeyCodes.createReleaseReport()
                     else -> characteristic.value ?: byteArrayOf()
                 }
 
@@ -450,6 +596,28 @@ class BluetoothService(private val context: Context) {
                     gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, offset, slicedValue)
                 } catch (e: Exception) {
                     Log.e(TAG, "Error sending characteristic read response: ${e.message}")
+                }
+            }
+
+            override fun onCharacteristicWriteRequest(
+                device: BluetoothDevice?,
+                requestId: Int,
+                characteristic: BluetoothGattCharacteristic?,
+                preparedWrite: Boolean,
+                responseNeeded: Boolean,
+                offset: Int,
+                value: ByteArray?
+            ) {
+                super.onCharacteristicWriteRequest(device, requestId, characteristic, preparedWrite, responseNeeded, offset, value)
+                if (characteristic != null && value != null) {
+                    characteristic.value = value
+                }
+                if (responseNeeded) {
+                    try {
+                        gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, offset, value)
+                    } catch (e: Exception) {
+                        Log.e(TAG, "Error sending characteristic write response: ${e.message}")
+                    }
                 }
             }
 
@@ -485,6 +653,9 @@ class BluetoothService(private val context: Context) {
                 value: ByteArray?
             ) {
                 super.onDescriptorWriteRequest(device, requestId, descriptor, preparedWrite, responseNeeded, offset, value)
+                if (descriptor != null && value != null) {
+                    descriptor.value = value
+                }
                 if (responseNeeded) {
                     try {
                         gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, offset, value)
@@ -495,10 +666,25 @@ class BluetoothService(private val context: Context) {
             }
         })
 
-        // Build HID Service (0x1812)
+        // 1. GAP Service (0x1800) with Keyboard Appearance (0x03C1)
+        val gapService = BluetoothGattService(UUID_GAP_SERVICE, BluetoothGattService.SERVICE_TYPE_PRIMARY)
+        val nameChar = BluetoothGattCharacteristic(
+            UUID_DEVICE_NAME,
+            BluetoothGattCharacteristic.PROPERTY_READ,
+            BluetoothGattCharacteristic.PERMISSION_READ
+        )
+        val appearanceChar = BluetoothGattCharacteristic(
+            UUID_APPEARANCE,
+            BluetoothGattCharacteristic.PROPERTY_READ,
+            BluetoothGattCharacteristic.PERMISSION_READ
+        )
+        gapService.addCharacteristic(nameChar)
+        gapService.addCharacteristic(appearanceChar)
+
+        // 2. Build HID Service (0x1812)
         val hidService = BluetoothGattService(UUID_HID_SERVICE, BluetoothGattService.SERVICE_TYPE_PRIMARY)
 
-        // 1. Protocol Mode
+        // Protocol Mode
         val protocolModeChar = BluetoothGattCharacteristic(
             UUID_PROTOCOL_MODE,
             BluetoothGattCharacteristic.PROPERTY_READ or BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE,
@@ -506,7 +692,7 @@ class BluetoothService(private val context: Context) {
         )
         hidService.addCharacteristic(protocolModeChar)
 
-        // 2. HID Information
+        // HID Information
         val hidInfoChar = BluetoothGattCharacteristic(
             UUID_HID_INFORMATION,
             BluetoothGattCharacteristic.PROPERTY_READ,
@@ -514,7 +700,7 @@ class BluetoothService(private val context: Context) {
         )
         hidService.addCharacteristic(hidInfoChar)
 
-        // 3. HID Control Point
+        // HID Control Point
         val hidControlPointChar = BluetoothGattCharacteristic(
             UUID_HID_CONTROL_POINT,
             BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE,
@@ -522,7 +708,7 @@ class BluetoothService(private val context: Context) {
         )
         hidService.addCharacteristic(hidControlPointChar)
 
-        // 4. Report Map
+        // Report Map
         val reportMapChar = BluetoothGattCharacteristic(
             UUID_REPORT_MAP,
             BluetoothGattCharacteristic.PROPERTY_READ,
@@ -530,33 +716,44 @@ class BluetoothService(private val context: Context) {
         )
         hidService.addCharacteristic(reportMapChar)
 
-        // 5. Input Report Characteristic (8 bytes: modifier, reserved, 6 keycodes)
+        // Input Report Characteristic (8 bytes: modifier, reserved, 6 keycodes)
         val reportChar = BluetoothGattCharacteristic(
             UUID_REPORT,
             BluetoothGattCharacteristic.PROPERTY_READ or BluetoothGattCharacteristic.PROPERTY_NOTIFY or BluetoothGattCharacteristic.PROPERTY_WRITE,
             BluetoothGattCharacteristic.PERMISSION_READ or BluetoothGattCharacteristic.PERMISSION_WRITE
         )
-        // Add CCCD (0x2902)
-        val cccd = BluetoothGattDescriptor(
-            UUID_CCCD,
-            BluetoothGattDescriptor.PERMISSION_READ or BluetoothGattDescriptor.PERMISSION_WRITE
-        )
-        reportChar.addDescriptor(cccd)
-
-        // Add Report Reference (0x2908)
-        val reportRef = BluetoothGattDescriptor(
-            UUID_REPORT_REFERENCE,
-            BluetoothGattDescriptor.PERMISSION_READ
-        )
-        reportChar.addDescriptor(reportRef)
-
+        reportChar.addDescriptor(BluetoothGattDescriptor(UUID_CCCD, BluetoothGattDescriptor.PERMISSION_READ or BluetoothGattDescriptor.PERMISSION_WRITE))
+        reportChar.addDescriptor(BluetoothGattDescriptor(UUID_REPORT_REFERENCE, BluetoothGattDescriptor.PERMISSION_READ))
         hidService.addCharacteristic(reportChar)
         inputReportCharacteristic = reportChar
 
-        // Build Device Info Service (0x180A)
+        // Boot Keyboard Input Report (0x2A22)
+        val bootInputChar = BluetoothGattCharacteristic(
+            UUID_BOOT_KEYBOARD_INPUT_REPORT,
+            BluetoothGattCharacteristic.PROPERTY_READ or BluetoothGattCharacteristic.PROPERTY_NOTIFY or BluetoothGattCharacteristic.PROPERTY_WRITE,
+            BluetoothGattCharacteristic.PERMISSION_READ or BluetoothGattCharacteristic.PERMISSION_WRITE
+        )
+        bootInputChar.addDescriptor(BluetoothGattDescriptor(UUID_CCCD, BluetoothGattDescriptor.PERMISSION_READ or BluetoothGattDescriptor.PERMISSION_WRITE))
+        hidService.addCharacteristic(bootInputChar)
+        bootKeyboardInputReportCharacteristic = bootInputChar
+
+        // Boot Keyboard Output Report (0x2A32)
+        val bootOutputChar = BluetoothGattCharacteristic(
+            UUID_BOOT_KEYBOARD_OUTPUT_REPORT,
+            BluetoothGattCharacteristic.PROPERTY_READ or BluetoothGattCharacteristic.PROPERTY_WRITE or BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE,
+            BluetoothGattCharacteristic.PERMISSION_READ or BluetoothGattCharacteristic.PERMISSION_WRITE
+        )
+        hidService.addCharacteristic(bootOutputChar)
+
+        // 3. Build Device Info Service (0x180A)
         val devInfoService = BluetoothGattService(UUID_DEV_INFO_SERVICE, BluetoothGattService.SERVICE_TYPE_PRIMARY)
         val manufacturerChar = BluetoothGattCharacteristic(
             UUID_MANUFACTURER_NAME,
+            BluetoothGattCharacteristic.PROPERTY_READ,
+            BluetoothGattCharacteristic.PERMISSION_READ
+        )
+        val modelChar = BluetoothGattCharacteristic(
+            UUID_MODEL_NUMBER,
             BluetoothGattCharacteristic.PROPERTY_READ,
             BluetoothGattCharacteristic.PERMISSION_READ
         )
@@ -566,22 +763,25 @@ class BluetoothService(private val context: Context) {
             BluetoothGattCharacteristic.PERMISSION_READ
         )
         devInfoService.addCharacteristic(manufacturerChar)
+        devInfoService.addCharacteristic(modelChar)
         devInfoService.addCharacteristic(pnpChar)
 
-        // Build Battery Service (0x180F)
+        // 4. Build Battery Service (0x180F)
         val batteryService = BluetoothGattService(UUID_BATTERY_SERVICE, BluetoothGattService.SERVICE_TYPE_PRIMARY)
         val batteryLevelChar = BluetoothGattCharacteristic(
             UUID_BATTERY_LEVEL,
             BluetoothGattCharacteristic.PROPERTY_READ or BluetoothGattCharacteristic.PROPERTY_NOTIFY,
             BluetoothGattCharacteristic.PERMISSION_READ
         )
+        batteryLevelChar.addDescriptor(BluetoothGattDescriptor(UUID_CCCD, BluetoothGattDescriptor.PERMISSION_READ or BluetoothGattDescriptor.PERMISSION_WRITE))
         batteryService.addCharacteristic(batteryLevelChar)
 
         try {
+            gattServer?.addService(gapService)
             gattServer?.addService(devInfoService)
             gattServer?.addService(batteryService)
             gattServer?.addService(hidService)
-            Log.d(TAG, "GATT Server configured with HID (0x1812) service successfully")
+            Log.d(TAG, "GATT Server configured with HID (0x1812) and Appearance (0x03C1) successfully")
         } catch (e: Exception) {
             Log.e(TAG, "Failed to add GATT services: ${e.message}")
         }
@@ -602,13 +802,18 @@ class BluetoothService(private val context: Context) {
             .setTimeout(0)
             .build()
 
-        val data = AdvertiseData.Builder()
-            .setIncludeDeviceName(true)
+        // Keep primary packet <= 31 bytes by placing device name in ScanResponse
+        val advertiseData = AdvertiseData.Builder()
+            .setIncludeDeviceName(false)
             .setIncludeTxPowerLevel(false)
             .addServiceUuid(ParcelUuid(UUID_HID_SERVICE))
             .build()
 
-        bleAdvertiser?.startAdvertising(settings, data, object : AdvertiseCallback() {
+        val scanResponse = AdvertiseData.Builder()
+            .setIncludeDeviceName(true)
+            .build()
+
+        bleAdvertiser?.startAdvertising(settings, advertiseData, scanResponse, object : AdvertiseCallback() {
             override fun onStartSuccess(settingsInEffect: AdvertiseSettings?) {
                 Log.d(TAG, "BLE Advertising started successfully as '$DEVICE_NAME_DEFAULT' (0x1812)")
             }
@@ -658,7 +863,7 @@ class BluetoothService(private val context: Context) {
                             isHostServer = true
                         )
                         serviceScope.launch {
-                            _messages.emit("Thiết bị '$devName' đã kết nối bàn phím!")
+                            _messages.emit("Thiết bị '$devName' đã kết nối bàn phím qua SPP!")
                         }
                         try {
                             server?.close()
@@ -717,6 +922,18 @@ class BluetoothService(private val context: Context) {
                 return@withContext false
             }
 
+            // If Native BluetoothHidDevice is available, attempt HID device connection
+            if (bluetoothHidDevice != null && isHidAppRegistered) {
+                try {
+                    val ok = bluetoothHidDevice?.connect(device) == true
+                    if (ok) {
+                        Log.d(TAG, "Initiated native BluetoothHidDevice connection to ${device.name}")
+                    }
+                } catch (e: Exception) {
+                    Log.w(TAG, "BluetoothHidDevice connect error: ${e.message}")
+                }
+            }
+
             var socket: BluetoothSocket? = null
             try {
                 socket = device.createRfcommSocketToServiceRecord(SPP_UUID)
@@ -769,22 +986,55 @@ class BluetoothService(private val context: Context) {
     }
 
     /**
-     * Send standard 8-byte HID report via BLE GATT notification or RFCOMM stream
+     * Send standard 8-byte HID report via Native BluetoothHidDevice, BLE GATT notification, or RFCOMM stream
      */
     @SuppressLint("MissingPermission")
     fun sendHidReport(report: ByteArray): Boolean {
         var sentAny = false
 
-        // 1. Send via BLE GATT Server Notification if clients connected
+        // 1. Send via Android Native BluetoothHidDevice profile (System level HID Keyboard)
+        val hidDev = bluetoothHidDevice
+        if (hidDev != null && isHidAppRegistered) {
+            synchronized(connectedHidHostDevices) {
+                for (dev in connectedHidHostDevices) {
+                    try {
+                        val ok = hidDev.sendReport(dev, 0, report)
+                        if (ok) sentAny = true
+                    } catch (e: Exception) {
+                        Log.e(TAG, "Error sending native HID report: ${e.message}")
+                    }
+                }
+            }
+        }
+
+        // 2. Send via BLE GATT Server Notification if clients connected
         val characteristic = inputReportCharacteristic
+        val bootCharacteristic = bootKeyboardInputReportCharacteristic
         val server = gattServer
+
         if (server != null && characteristic != null) {
-            characteristic.value = report
             synchronized(connectedBleDevices) {
                 for (dev in connectedBleDevices) {
                     try {
-                        val notified = server.notifyCharacteristicChanged(dev, characteristic, false)
-                        if (notified) sentAny = true
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            server.notifyCharacteristicChanged(dev, characteristic, false, report)
+                            if (bootCharacteristic != null) {
+                                server.notifyCharacteristicChanged(dev, bootCharacteristic, false, report)
+                            }
+                            sentAny = true
+                        } else {
+                            @Suppress("DEPRECATION")
+                            characteristic.value = report
+                            @Suppress("DEPRECATION")
+                            val notified = server.notifyCharacteristicChanged(dev, characteristic, false)
+                            if (bootCharacteristic != null) {
+                                @Suppress("DEPRECATION")
+                                bootCharacteristic.value = report
+                                @Suppress("DEPRECATION")
+                                server.notifyCharacteristicChanged(dev, bootCharacteristic, false)
+                            }
+                            if (notified) sentAny = true
+                        }
                     } catch (e: Exception) {
                         Log.e(TAG, "Error notifying BLE device: ${e.message}")
                     }
@@ -792,7 +1042,7 @@ class BluetoothService(private val context: Context) {
             }
         }
 
-        // 2. Also send over RFCOMM socket stream if connected
+        // 3. Send over RFCOMM socket stream if connected
         val stream = outputStream
         if (stream != null && currentSocket?.isConnected == true) {
             try {
@@ -812,7 +1062,7 @@ class BluetoothService(private val context: Context) {
     /**
      * Send HID Key Press (8-byte report) followed by Key Release (all zeros)
      */
-    suspend fun sendHidKeyPressAndRelease(keyCode: Byte, modifier: Byte = 0x00, releaseDelayMs: Long = 20L): Boolean {
+    suspend fun sendHidKeyPressAndRelease(keyCode: Byte, modifier: Byte = HidKeyCodes.MOD_NONE, releaseDelayMs: Long = 20L): Boolean {
         val pressReport = HidKeyCodes.createPressReport(keyCode, modifier)
         val releaseReport = HidKeyCodes.createReleaseReport()
 
@@ -830,9 +1080,32 @@ class BluetoothService(private val context: Context) {
     suspend fun sendNumberAsKeycodes(numberStr: String, withEnter: Boolean = true): Boolean {
         var allSuccess = true
         for (char in numberStr) {
-            val code = HidKeyCodes.getKeyCodeForChar(char)
-            if (code != HidKeyCodes.KEY_NONE) {
-                val ok = sendHidKeyPressAndRelease(code, releaseDelayMs = 15L)
+            val mapping = HidKeyCodes.mapCharToHid(char)
+            if (mapping.keyCode != HidKeyCodes.KEY_NONE) {
+                val ok = sendHidKeyPressAndRelease(mapping.keyCode, mapping.modifier, releaseDelayMs = 15L)
+                if (!ok) allSuccess = false
+                delay(15L)
+            }
+        }
+
+        if (withEnter) {
+            delay(15L)
+            val enterOk = sendHidKeyPressAndRelease(HidKeyCodes.KEY_ENTER, releaseDelayMs = 20L)
+            if (!enterOk) allSuccess = false
+        }
+
+        return allSuccess
+    }
+
+    /**
+     * Send any text string (letters, numbers, symbols, newlines) sequentially as HID keycodes
+     */
+    suspend fun sendStringAsKeycodes(text: String, withEnter: Boolean = false): Boolean {
+        var allSuccess = true
+        for (char in text) {
+            val mapping = HidKeyCodes.mapCharToHid(char)
+            if (mapping.keyCode != HidKeyCodes.KEY_NONE) {
+                val ok = sendHidKeyPressAndRelease(mapping.keyCode, mapping.modifier, releaseDelayMs = 15L)
                 if (!ok) allSuccess = false
                 delay(15L)
             }
@@ -890,5 +1163,15 @@ class BluetoothService(private val context: Context) {
         try {
             context.unregisterReceiver(discoveryReceiver)
         } catch (_: Exception) {}
+
+        try {
+            val hidDev = bluetoothHidDevice
+            if (hidDev != null && isHidAppRegistered) {
+                hidDev.unregisterApp()
+            }
+            bluetoothAdapter?.closeProfileProxy(BluetoothProfile.HID_DEVICE, hidDev)
+        } catch (_: Exception) {}
+
+        hidExecutor.shutdown()
     }
 }

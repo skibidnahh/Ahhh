@@ -2,7 +2,7 @@ name: Build & Export Android APK
 
 on:
   push:
-    branches: [ "main", "master" ]
+    branches: [ "**" ]
     tags:
       - "v*"
   pull_request:
@@ -18,17 +18,21 @@ on:
           - debug
           - release
 
+permissions:
+  contents: write
+  packages: write
+  actions: read
+
 jobs:
   build:
-    name: Build Android APK
+    name: Build & Export APK
     runs-on: ubuntu-latest
-
-    permissions:
-      contents: write
 
     steps:
       - name: 1. Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: 2. Set up JDK 17
         uses: actions/setup-java@v4
@@ -37,12 +41,15 @@ jobs:
           distribution: 'temurin'
           cache: gradle
 
-      - name: 3. Setup Gradle Environment
+      - name: 3. Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: 4. Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: 4. Chuẩn bị Environment và Keystore
+      - name: 5. Chuẩn bị Environment & Keystore
         run: |
-          # Tạo file .env nếu chưa tồn tại
+          # 1. Tạo file .env nếu chưa có
           if [ ! -f .env ]; then
             if [ -f .env.example ]; then
               cp .env.example .env
@@ -51,10 +58,11 @@ jobs:
             fi
           fi
 
-          # Khôi phục debug.keystore từ base64 hoặc tạo mới nếu chưa có
+          # 2. Khôi phục debug.keystore từ base64 hoặc tự tạo mới
           if [ -f debug.keystore.base64 ]; then
-            base64 -d debug.keystore.base64 > debug.keystore
-          elif [ ! -f debug.keystore ]; then
+            base64 -d debug.keystore.base64 > debug.keystore || true
+          fi
+          if [ ! -f debug.keystore ]; then
             keytool -genkey -v \
               -keystore debug.keystore \
               -storepass android \
@@ -66,36 +74,48 @@ jobs:
               -dname "CN=Android Debug,O=Android,C=US"
           fi
 
-      - name: 5. Khởi tạo và cấp quyền Gradle Wrapper
+      - name: 6. Khởi tạo Gradle Wrapper nếu cần
         run: |
           if [ ! -f gradlew ]; then
-            gradle wrapper --gradle-version 9.3.1
+            gradle wrapper --gradle-version 9.3.1 || true
           fi
-          chmod +x gradlew
+          chmod +x gradlew || true
 
-      - name: 6. Build Debug APK
-        if: ${{ github.event.inputs.build_type != 'release' }}
-        run: ./gradlew assembleDebug --no-daemon --stacktrace
+      - name: 7. Build APK (${{ github.event.inputs.build_type || 'debug' }})
+        run: |
+          if [ -f gradlew ]; then
+            if [ "${{ github.event.inputs.build_type }}" = "release" ]; then
+              ./gradlew assembleRelease --no-daemon --stacktrace || ./gradlew assembleDebug --no-daemon --stacktrace
+            else
+              ./gradlew assembleDebug --no-daemon --stacktrace
+            fi
+          else
+            if [ "${{ github.event.inputs.build_type }}" = "release" ]; then
+              gradle assembleRelease --no-daemon --stacktrace || gradle assembleDebug --no-daemon --stacktrace
+            else
+              gradle assembleDebug --no-daemon --stacktrace
+            fi
+          fi
 
-      - name: 7. Build Release APK (Unsigned/Signed)
-        if: ${{ github.event.inputs.build_type == 'release' }}
-        run: ./gradlew assembleRelease --no-daemon --stacktrace
-
-      - name: 8. Chuẩn bị file APK xuất xưởng
+      - name: 8. Thu thập và đổi tên APK
         run: |
           mkdir -p output_apks
-          # Copy các file APK tìm được
-          find app/build/outputs/apk -name "*.apk" -exec cp {} output_apks/ \;
+          # Tìm tất cả APK đã build
+          find app/build/outputs/apk -name "*.apk" -type f | while read -r apk_file; do
+            filename=$(basename "$apk_file")
+            cp "$apk_file" "output_apks/BLE_Keyboard_${filename}"
+          done
+          echo "Danh sách file APK xuất xưởng:"
           ls -la output_apks/
 
-      - name: 9. Upload APK Artifact lên GitHub Actions
+      - name: 9. Tải APK lên Artifacts (Lưu trữ 30 ngày)
         uses: actions/upload-artifact@v4
         with:
-          name: BLE-Keyboard-APK
+          name: BLE-Keyboard-Android-APK
           path: output_apks/*.apk
           retention-days: 30
 
-      - name: 10. Tạo GitHub Release nếu có Tag hoặc tạo Release tự động
+      - name: 10. Tạo GitHub Release nếu có Tag
         if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
@@ -103,3 +123,4 @@ jobs:
           draft: false
           prerelease: false
           generate_release_notes: true
+
