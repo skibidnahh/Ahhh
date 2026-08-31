@@ -1062,7 +1062,11 @@ class BluetoothService(private val context: Context) {
     /**
      * Send HID Key Press (8-byte report) followed by Key Release (all zeros)
      */
-    suspend fun sendHidKeyPressAndRelease(keyCode: Byte, modifier: Byte = HidKeyCodes.MOD_NONE, releaseDelayMs: Long = 20L): Boolean {
+    suspend fun sendHidKeyPressAndRelease(
+        keyCode: Byte,
+        modifier: Byte = HidKeyCodes.MOD_NONE,
+        releaseDelayMs: Long = 35L
+    ): Boolean {
         val pressReport = HidKeyCodes.createPressReport(keyCode, modifier)
         val releaseReport = HidKeyCodes.createReleaseReport()
 
@@ -1075,22 +1079,29 @@ class BluetoothService(private val context: Context) {
 
     /**
      * Send a 4-digit number sequence (e.g. "1234") as HID keycodes with press & release per digit,
-     * followed optionally by Enter (0x28)
+     * followed optionally by Enter (0x28).
+     * Uses 300ms delay between keys for reliable host reception on iOS & Android 9+.
      */
-    suspend fun sendNumberAsKeycodes(numberStr: String, withEnter: Boolean = true): Boolean {
+    suspend fun sendNumberAsKeycodes(
+        numberStr: String,
+        withEnter: Boolean = true,
+        delayMs: Long = 300L
+    ): Boolean {
         var allSuccess = true
-        for (char in numberStr) {
+        for (i in numberStr.indices) {
+            val char = numberStr[i]
             val mapping = HidKeyCodes.mapCharToHid(char)
             if (mapping.keyCode != HidKeyCodes.KEY_NONE) {
-                val ok = sendHidKeyPressAndRelease(mapping.keyCode, mapping.modifier, releaseDelayMs = 15L)
+                val ok = sendHidKeyPressAndRelease(mapping.keyCode, mapping.modifier, releaseDelayMs = 35L)
                 if (!ok) allSuccess = false
-                delay(15L)
+                if (i < numberStr.length - 1 || withEnter) {
+                    delay(delayMs)
+                }
             }
         }
 
         if (withEnter) {
-            delay(15L)
-            val enterOk = sendHidKeyPressAndRelease(HidKeyCodes.KEY_ENTER, releaseDelayMs = 20L)
+            val enterOk = sendHidKeyPressAndRelease(HidKeyCodes.KEY_ENTER, releaseDelayMs = 35L)
             if (!enterOk) allSuccess = false
         }
 
@@ -1098,22 +1109,29 @@ class BluetoothService(private val context: Context) {
     }
 
     /**
-     * Send any text string (letters, numbers, symbols, newlines) sequentially as HID keycodes
+     * Send any text string (letters, numbers, symbols, newlines) sequentially as HID keycodes.
+     * Uses 300ms delay between characters for reliable BLE GATT notification reception.
      */
-    suspend fun sendStringAsKeycodes(text: String, withEnter: Boolean = false): Boolean {
+    suspend fun sendStringAsKeycodes(
+        text: String,
+        withEnter: Boolean = false,
+        delayMs: Long = 300L
+    ): Boolean {
         var allSuccess = true
-        for (char in text) {
+        for (i in text.indices) {
+            val char = text[i]
             val mapping = HidKeyCodes.mapCharToHid(char)
             if (mapping.keyCode != HidKeyCodes.KEY_NONE) {
-                val ok = sendHidKeyPressAndRelease(mapping.keyCode, mapping.modifier, releaseDelayMs = 15L)
+                val ok = sendHidKeyPressAndRelease(mapping.keyCode, mapping.modifier, releaseDelayMs = 35L)
                 if (!ok) allSuccess = false
-                delay(15L)
+                if (i < text.length - 1 || withEnter) {
+                    delay(delayMs)
+                }
             }
         }
 
         if (withEnter) {
-            delay(15L)
-            val enterOk = sendHidKeyPressAndRelease(HidKeyCodes.KEY_ENTER, releaseDelayMs = 20L)
+            val enterOk = sendHidKeyPressAndRelease(HidKeyCodes.KEY_ENTER, releaseDelayMs = 35L)
             if (!enterOk) allSuccess = false
         }
 

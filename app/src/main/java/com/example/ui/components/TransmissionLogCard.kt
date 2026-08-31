@@ -2,11 +2,13 @@ package com.example.ui.components
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -61,6 +63,8 @@ fun TransmissionLogCard(
     appendEnter: Boolean,
     onToggleAppendEnter: (Boolean) -> Unit,
     onClearLogs: () -> Unit,
+    delayMs: Long = 300L,
+    onSelectDelayMs: ((Long) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val timeFormatter = SimpleDateFormat("HH:mm:ss.SSS", Locale.getDefault())
@@ -84,7 +88,7 @@ fun TransmissionLogCard(
         ) {
             // Section Tag
             Text(
-                text = "THỐNG KÊ TRUYỀN KEYCODE BLE HID",
+                text = "THỐNG KÊ TRUYỀN KEYCODE BLE HID (DELAY: ${delayMs}ms)",
                 style = MaterialTheme.typography.labelSmall.copy(
                     letterSpacing = 1.6.sp,
                     fontWeight = FontWeight.Bold,
@@ -121,6 +125,52 @@ fun TransmissionLogCard(
             }
 
             Spacer(modifier = Modifier.height(16.dp))
+
+            // Delay Selector Row
+            if (onSelectDelayMs != null) {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = "Độ trễ mỗi lần gửi phím (Delay):",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = GeoTextSecondary
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        listOf(100L, 200L, 300L, 500L, 1000L).forEach { ms ->
+                            val isSelected = delayMs == ms
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = if (isSelected) GeoPrimary else MaterialTheme.colorScheme.surfaceVariant,
+                                contentColor = if (isSelected) Color.White else GeoTextPrimary,
+                                border = if (isSelected) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(34.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .clickable { onSelectDelayMs(ms) },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = if (ms == 300L) "300ms★" else "${ms}ms",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                Spacer(modifier = Modifier.height(12.dp))
+            }
 
             // Transmission Options & Header
             Row(
@@ -183,7 +233,7 @@ fun TransmissionLogCard(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 160.dp, max = 240.dp)
+                    .height(200.dp)
                     .clip(RoundedCornerShape(16.dp))
                     .background(Color(0xFF0F172A))
                     .padding(12.dp)
@@ -191,12 +241,11 @@ fun TransmissionLogCard(
                 if (logs.isEmpty()) {
                     Box(
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .height(120.dp),
+                            .fillMaxSize(),
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = "Chưa có dữ liệu gửi.\nNhấn 'Gửi 4 số', phím số trên bàn phím, hoặc bật Chế độ Auto (100ms).",
+                            text = "Chưa có dữ liệu gửi.\nNhấn 'Gửi 4 số', phím số trên bàn phím, hoặc bật Chế độ Auto (delay 300ms).",
                             style = MaterialTheme.typography.bodySmall,
                             color = Color(0xFF64748B),
                             fontFamily = FontFamily.Monospace,
@@ -205,7 +254,7 @@ fun TransmissionLogCard(
                     }
                 } else {
                     LazyColumn(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier.fillMaxSize(),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         items(logs, key = { it.id }) { log ->

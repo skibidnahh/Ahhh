@@ -479,7 +479,9 @@ fun MainSenderScreen(
                                     lastSentKeyCode = uiState.lastSentKeyCode,
                                     appendEnter = uiState.appendEnter,
                                     onToggleAppendEnter = { viewModel.toggleAppendEnter(it) },
-                                    onClearLogs = { viewModel.clearLogs() }
+                                    onClearLogs = { viewModel.clearLogs() },
+                                    delayMs = uiState.delayMs,
+                                    onSelectDelayMs = { viewModel.setDelayMs(it) }
                                 )
                             }
 
@@ -498,7 +500,9 @@ fun MainSenderScreen(
                                     lastSentKeyCode = uiState.lastSentKeyCode,
                                     appendEnter = uiState.appendEnter,
                                     onToggleAppendEnter = { viewModel.toggleAppendEnter(it) },
-                                    onClearLogs = { viewModel.clearLogs() }
+                                    onClearLogs = { viewModel.clearLogs() },
+                                    delayMs = uiState.delayMs,
+                                    onSelectDelayMs = { viewModel.setDelayMs(it) }
                                 )
                             }
 
@@ -535,7 +539,9 @@ fun MainSenderScreen(
                                     lastSentKeyCode = uiState.lastSentKeyCode,
                                     appendEnter = uiState.appendEnter,
                                     onToggleAppendEnter = { viewModel.toggleAppendEnter(it) },
-                                    onClearLogs = { viewModel.clearLogs() }
+                                    onClearLogs = { viewModel.clearLogs() },
+                                    delayMs = uiState.delayMs,
+                                    onSelectDelayMs = { viewModel.setDelayMs(it) }
                                 )
                             }
                         }

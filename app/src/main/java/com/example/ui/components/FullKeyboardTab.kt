@@ -74,9 +74,7 @@ fun FullKeyboardTab(
     var showSymbolsGrid by remember { mutableStateOf(false) }
 
     Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .verticalScroll(rememberScrollState()),
+        modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         // 1. Text Input & Quick Send Card

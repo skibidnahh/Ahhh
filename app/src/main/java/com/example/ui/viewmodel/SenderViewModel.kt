@@ -41,7 +41,8 @@ data class SenderUiState(
     val isShiftActive: Boolean = false,
     val isCtrlActive: Boolean = false,
     val isAltActive: Boolean = false,
-    val isGuiActive: Boolean = false
+    val isGuiActive: Boolean = false,
+    val delayMs: Long = 300L
 )
 
 class SenderViewModel(application: Application) : AndroidViewModel(application) {
@@ -214,7 +215,7 @@ class SenderViewModel(application: Application) : AndroidViewModel(application) 
 
             var sendOk = false
             if (isConnected) {
-                sendOk = bluetoothService.sendNumberAsKeycodes(formattedStr, withEnter)
+                sendOk = bluetoothService.sendNumberAsKeycodes(formattedStr, withEnter, delayMs = _uiState.value.delayMs)
             } else {
                 // Simulation mode
                 sendOk = true
@@ -325,7 +326,7 @@ class SenderViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             var sendOk = false
             if (isConnected) {
-                sendOk = bluetoothService.sendStringAsKeycodes(text, withEnter)
+                sendOk = bluetoothService.sendStringAsKeycodes(text, withEnter, delayMs = _uiState.value.delayMs)
             } else {
                 sendOk = true
             }
@@ -394,6 +395,7 @@ class SenderViewModel(application: Application) : AndroidViewModel(application) 
                 val formattedStr = formatNumber(currentNum)
                 val withEnter = _uiState.value.appendEnter
                 val isConnected = _uiState.value.connectionStatus is ConnectionStatus.Connected
+                val delayDuration = _uiState.value.delayMs
 
                 // Last key in sequence for 8-byte report display
                 val lastDigit = formattedStr.lastOrNull() ?: '0'
@@ -403,7 +405,7 @@ class SenderViewModel(application: Application) : AndroidViewModel(application) 
 
                 var sendOk = true
                 if (isConnected) {
-                    sendOk = bluetoothService.sendNumberAsKeycodes(formattedStr, withEnter)
+                    sendOk = bluetoothService.sendNumberAsKeycodes(formattedStr, withEnter, delayMs = delayDuration)
                 }
 
                 val newLog = TransmitLog(
@@ -412,17 +414,17 @@ class SenderViewModel(application: Application) : AndroidViewModel(application) 
                     keyCodesHex = keyCodesSummary + if (withEnter) " + 0x28" else "",
                     reportHex = reportHex,
                     isSuccess = sendOk,
-                    note = if (isConnected) (if (sendOk) "Auto BLE HID (100ms)" else "Lỗi gửi keycode") else "Mô phỏng (chưa kết nối)"
+                    note = if (isConnected) (if (sendOk) "Auto BLE HID (${delayDuration}ms)" else "Lỗi gửi keycode") else "Mô phỏng (chưa kết nối)"
                 )
 
                 val nextNum = currentNum + 1
                 val totalSent = _uiState.value.totalPacketsSent + 1
-                accumulatedElapsedMillis += 100L
+                accumulatedElapsedMillis += delayDuration
 
                 val speed = if (accumulatedElapsedMillis > 0) {
                     (totalSent * 1000.0) / accumulatedElapsedMillis
                 } else {
-                    10.0
+                    1000.0 / delayDuration
                 }
 
                 val reachedMax = currentNum >= 9999
@@ -447,7 +449,7 @@ class SenderViewModel(application: Application) : AndroidViewModel(application) 
                     break
                 }
 
-                delay(100L)
+                delay(delayDuration)
             }
         }
     }
@@ -475,6 +477,10 @@ class SenderViewModel(application: Application) : AndroidViewModel(application) 
 
     fun toggleAppendEnter(append: Boolean) {
         _uiState.update { it.copy(appendEnter = append) }
+    }
+
+    fun setDelayMs(ms: Long) {
+        _uiState.update { it.copy(delayMs = ms.coerceIn(50L, 2000L)) }
     }
 
     fun clearLogs() {
