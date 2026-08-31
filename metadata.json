@@ -1,0 +1,6 @@
+{
+  "name": "BLE Keyboard",
+  "description": "Ứng dụng mô phỏng bàn phím BLE HID (0x1812) gửi keycode chuẩn 8 bytes, quét thiết bị BLE kèm RSSI, bàn phím số và chế độ Auto 0000-9999 chu kỳ 100ms",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
